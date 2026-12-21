@@ -1,5 +1,3 @@
-import seaborn as sb
-from matplotlib import pyplot as plt
 import pandas as pd
 
 # TODO must also collect errors
@@ -30,36 +28,44 @@ class MultipleResults:
 
     @staticmethod
     def lineplot(data, x, y, **kwargs):
+        import seaborn as sb
         return sb.lineplot(data=data, x=x, y=y, legend='brief', **kwargs)
 
     @staticmethod
     def scatterplot(data, x, y, **kwargs):
+        import seaborn as sb
         return sb.scatterplot(data=data, x=x, y=y, legend='brief', **kwargs)
 
     @staticmethod
     def histplot(data, x, y, **kwargs):
+        import seaborn as sb
         return sb.histplot(data=data, x=y, stat="probability", legend=True, **kwargs)
 
     def save_state(self, path):
         data_keys = self.get_state.keys()
-        index_keys = set(MultipleResults.index_keys + list(self.param_names))
+        index_keys = self.index_keys + sorted(self.param_names)
         data = pd.DataFrame(columns=index_keys)
         for k in data_keys:
             data_k = pd.DataFrame(data=vars(self)[k])
-            data = data.merge(data_k, how="outer", on=list(index_keys))
+            data = data.merge(data_k, how="outer", on=index_keys)
 
         data.to_csv(f"{path}/{self.model_name}-state.csv", index_label='row')
         data.to_json(f"{path}/{self.model_name}-state.json", orient="records", lines=True)
         data.to_parquet(f"{path}/{self.model_name}-state.parquet", index=True)
 
-    def plot_multiple_results(self, path, plot_fun=sb.lineplot, **figures):
+    def plot_multiple_results(self, path, plot_fun=None, **figures):
+        import seaborn as sb
+        from matplotlib import pyplot as plt
+
+        if plot_fun is None:
+            plot_fun = sb.lineplot
         for fig in figures.keys():
             plt.figure()
-            index_keys = set(MultipleResults.index_keys + list(self.param_names))
+            index_keys = self.index_keys + sorted(self.param_names)
             data = pd.DataFrame(columns=index_keys)
             data_keys = figures[fig]['data'] if isinstance(figures[fig], dict) \
                         else figures[fig]
-            plot_fun = figures[fig].get('plot_fun', plot_fun) \
+            draw = figures[fig].get('plot_fun', plot_fun) \
                         if isinstance(figures[fig], dict) \
                         else plot_fun
             for k in data_keys:
@@ -68,11 +74,12 @@ class MultipleResults:
                     for i in range(len(data_k[k][0])):
                         name = f"{k}-{i}"
                         data_k[name] = list(x[k][i] for x in vars(self)[k])
-                        plot_fun(data=data_k[['round', name]], x="round", y=name, label=str.format(self.state_vars[k], i))
+                        draw(data=data_k[['round', name]], x="round", y=name, label=str.format(self.state_vars[k], i))
                 else:
-                    plot_fun(data=data_k, x="round", y=k, label=self.state_vars[k])
-                data = data.merge(data_k, how="outer", on=list(index_keys))
+                    draw(data=data_k, x="round", y=k, label=self.state_vars[k])
+                data = data.merge(data_k, how="outer", on=index_keys)
             plt.title(fig)
             plt.legend()
             plt.savefig(f"{path}/{self.model_name}-{fig}.png", dpi=300)
+            plt.close()
             data.to_csv(f"{path}/{self.model_name}-{fig}.csv", index_label='row')

@@ -1,5 +1,4 @@
 import numpy as np
-import scipy.stats as sps
 from collections import namedtuple
 
 from mathmodel import BanditNoiseLoopModel as Model
@@ -20,7 +19,7 @@ class TSBandit:
         """
         Creates a new instance of the TS Bandit for item recommendation problem
 
-        Inits Beta params [a, b] to uniformly sampled in [0, 1]
+        Initializes each arm with a uniform Beta(1, 1) prior.
 
         :param M: number of actions
         :param l: return this number of recommendations
@@ -34,7 +33,7 @@ class TSBandit:
         Get the next prediction from the bandit
         :return: an np array with action probabilities, an np array of selected actions
         """
-        pr = sps.beta(a=self.params[:,0], b=self.params[:,1]).rvs()
+        pr = np.random.beta(self.params[:, 0], self.params[:, 1])
         rec = np.argsort(-pr)[:self.l]
         return pr, rec
 
@@ -93,52 +92,56 @@ class OptimalModel:
         return []
 
 class EpsilonGreedyModel:
-    """
-    """
+    """Explore a full slate or exploit observed CTRs, prioritizing unseen items."""
+
     def __init__(self, M, l, epsilon):
-        """
-        :param M: number of actions
-        :param l: return this number of recommendations
-        """
-        self.l = l
         self.M = M
+        self.l = l
         self.epsilon = epsilon
-        self.interest = None
+        self.views = np.zeros(M, dtype=int)
+        self.clicks = np.zeros(M, dtype=int)
 
     def predict(self):
-        """
-        Get the next prediction
-        :return: an np array with action probabilities, an np array of selected actions
-        """
-        cur_max = np.argsort(-self.interest)[:self.l]
-        random_choice = np.random.permutation(self.M)[:self.l] 
-        greedy = sps.bernoulli(self.epsilon).rvs(self.l)
-        return [], greedy*random_choice + (1-greedy)*cur_max
+        order = np.random.permutation(self.M)
+        if np.random.random() < self.epsilon:
+            return [], order[:self.l]
+        scores = np.divide(self.clicks, self.views, out=np.full(self.M, np.inf),
+                           where=self.views > 0)
+        # Randomize ties without giving any item two positions in the slate.
+        best = np.argsort(-scores[order], kind="stable")[:self.l]
+        return [], order[best]
 
     def update(self, actions, response):
+        self.views[actions] += 1
+        self.clicks[actions] += response
         return []
 
 
 def get_ts_model(M, l):
-    assert l <= M
+    if not 1 <= l <= M:
+        raise ValueError("Expected 1 <= l <= M")
     return TSBandit(M=int(M), l=int(l))
 
 def get_random_model(M, l):
-    assert l <= M
+    if not 1 <= l <= M:
+        raise ValueError("Expected 1 <= l <= M")
     return RandomModel(M=int(M), l=int(l))
 
 def get_optimal_model(M, l):
-    assert l <= M
+    if not 1 <= l <= M:
+        raise ValueError("Expected 1 <= l <= M")
     return OptimalModel(M=int(M), l=int(l))
 
 def get_epsilon_greedy_model(M, l, epsilon):
-    assert l <= M
-    assert 0 < epsilon < 1.0
+    if not 1 <= l <= M:
+        raise ValueError("Expected 1 <= l <= M")
+    if not 0 <= epsilon <= 1:
+        raise ValueError("epsilon must lie in [0, 1]")
     return EpsilonGreedyModel(M=int(M), l=int(l), epsilon=float(epsilon))
 
 def init_random_state(seed):
     np.random.seed(int(seed))
-    random.seed = int(seed)
+    random.seed(int(seed))
     return seed
 
 def skip_params(M, l):
@@ -154,8 +157,8 @@ class BanditLoopExperiment:
         'interest': 'Current interests:{}',
         'probabilities': 'Estimated success probas:{}',
         'recommendations': 'Actions:{}',
-        'loop_amp': 'Loop effect amplitude',
-        #'bandit_params': 'Reward estimates, TS bandit state'
+        'loop_amp': 'Squared distance from initial interests',
+        'response': 'Click:{}',
     }
 
     default_figures = {
@@ -169,13 +172,8 @@ class BanditLoopExperiment:
         self.bandit_name = bandit_name
         self.bandit_model = bandit_model
 
-    def prepare(self, w, Q, p, b, init_interest, use_log=False):
-        """
-        Initializes the experiment
-
-        :param train_size: size of the sliding window as a portion of the dataset
-        :return: None
-        """
+    def prepare(self, w, Q, p, b, init_interest=None, use_log=False):
+        """Draw initial interests unless a grid or a replay provides a factory."""
         self.w = float(w)
         self.p = float(p)
         self.b = float(b)
@@ -183,7 +181,13 @@ class BanditLoopExperiment:
         self.use_log = bool(use_log)
 
         self.bandit = self.bandit_model()
-        self.init_interest = init_interest()
+        if not (0 <= self.p <= 1 and self.w >= 0 and self.b >= 0
+                and np.isfinite(self.w) and np.isfinite(self.b)):
+            raise ValueError("Expected p in [0,1] and finite nonnegative w and b")
+        initial = Model.interest_init(self.bandit.M) if init_interest is None else init_interest()
+        self.init_interest = np.asarray(initial, dtype=float)
+        if self.init_interest.shape != (self.bandit.M,) or not np.isfinite(self.init_interest).all():
+            raise ValueError("Expected one finite initial interest per item")
         if hasattr(self.bandit, 'interest'):
             self.bandit.interest = self.init_interest
 
@@ -251,7 +255,7 @@ class BanditLoopExperiment:
             if hasattr(self.bandit, 'interest'):
                 self.bandit.interest = cur_interest
 
-            # TODO: create function for update
+            # Only the previous presentations of this item count toward its streak.
             self.win_streak[cur_actions] = self.win_streak[cur_actions]*cur_response + cur_response
 
             self.lose_streak[cur_actions] = self.lose_streak[cur_actions]*(1-cur_response) + \
